@@ -14,6 +14,15 @@ const Output = struct {
     removed: bool = false,
     link: wl.list.Link,
 
+    // OutputV1其实还有很多字段我没有注意到
+    // 其实他早就维护了每个物理显示器在合成显示屏中的位置
+    // 和每个物理显示器的实际窗口大小
+    x: i32 = 0,
+    y: i32 = 0,
+
+    width: i32 = 0,
+    height: i32 = 0,
+
     fn create(river_output: *river.OutputV1) void {
         const output = wm.gpa.create(Output) catch fatal("Out of memory.", .{});
         output.* = .{ .obj = river_output, .link = undefined };
@@ -28,12 +37,17 @@ const Output = struct {
         wm.gpa.destroy(output);
     }
 
-    fn manage() void {
-        
-    }
     fn listener(_: *river.OutputV1, event: river.OutputV1.Event, output: *Output) void {
         switch (event) {
             .removed => output.removed = true,
+            .position => |args| {
+                output.x = args.x;
+                output.y = args.y;
+            },
+            .dimensions => |args| {
+                output.width = args.width;
+                output.height = args.height;
+            },
             else => {},
         }
     }
@@ -125,11 +139,15 @@ const Window = struct {
         window.y = y;
     }
 
-    fn manage(window: *Window) void {
+    fn manage(window: *Window, selected_output: ?*Output) void {
         if (window.new) {
+            const output = selected_output orelse return;
             window.new = false;
-            window.setPosition(0, 0);
-            window.obj.proposeDimensions(0, 0);
+            // 针对setPosition这个函数进行修改
+            window.setPosition(output.x, output.y);
+            // 自行决定的话反而不需要去管他会不会确定好平铺满
+            // 他自己会铺满的
+            window.obj.proposeDimensions(output.width, output.height);
         }
 
         switch (window.pointer_request) {
@@ -146,7 +164,7 @@ const Action = enum {
     spawn_foot,
     close,
     focus_next,
-    focus_another_screen,
+    switch_output,
     move,
     resize,
     exit,
@@ -353,7 +371,7 @@ const Seat = struct {
             .spawn_foot => _ = std.process.spawn(wm.io, .{ .argv = &.{"kitty"} }) catch return,
             .close => if (seat.focused) |window| window.obj.close(),
             .focus_next => seat.focus(wm.windows.first()),
-            .focus_another_screen => undefined,
+            .switch_output => wm.switchOutput(),
             .move => if (seat.op == .none) if (seat.hovered) |w| seat.pointerMove(w),
             .resize => if (seat.op == .none) if (seat.hovered) |w| seat.pointerResize(w, .{
                 .top = false,
@@ -374,7 +392,7 @@ const Seat = struct {
             XkbBinding.create(seat, super, .Return, .spawn_foot);
             XkbBinding.create(seat, super, .q, .close);
             XkbBinding.create(seat, super, .n, .focus_next);
-            // XkbBinding.create(seat, super, .., .focus_another_screen);
+            XkbBinding.create(seat, super, .comma, .switch_output);
             XkbBinding.create(seat, super, .Escape, .exit);
             PointerBinding.create(seat, super, event_codes.BTN_LEFT, .move);
             PointerBinding.create(seat, super, event_codes.BTN_RIGHT, .resize);
@@ -442,6 +460,7 @@ const WindowManager = struct {
     windows: wl.list.Head(Window, .link),
     seats: wl.list.Head(Seat, .link),
 
+    selected_output: ?*Output = null,
     fn manageStart(window_manager: *WindowManager) void {
         var windows_iter = window_manager.windows.iterator(.forward);
         var outputs_iter = window_manager.outputs.iterator(.forward);
@@ -449,11 +468,13 @@ const WindowManager = struct {
         while (windows_iter.next()) |window| window.maybeDestroy();
         while (outputs_iter.next()) |output| output.maybeDestroy();
         while (seats_iter.next()) |seat| seat.maybeDestroy();
-
+        if (window_manager.selected_output == null) {
+            window_manager.selected_output = window_manager.outputs.first();
+        }
         seats_iter = window_manager.seats.iterator(.forward);
         windows_iter = window_manager.windows.iterator(.forward);
         while (seats_iter.next()) |seat| seat.manage();
-        while (windows_iter.next()) |window| window.manage();
+        while (windows_iter.next()) |window| window.manage(window_manager.selected_output);
 
         window_manager.obj.manageFinish();
     }
@@ -475,6 +496,20 @@ const WindowManager = struct {
             .seat => |ev| Seat.create(ev.id),
             else => {},
         }
+    }
+
+    fn switchOutput(self: *WindowManager) void {
+        var iter = self.outputs.iterator(.forward);
+        while (iter.next()) |output| {
+            if (output == self.selected_output) {
+                // 如果说seat现在focus的显示器跟迭代器的值一样那就切
+                // 如果下一个是空的话就回第一个
+                self.selected_output = iter.next() orelse wm.outputs.first();
+                return;
+            }
+        }
+
+        self.selected_output = wm.outputs.first();
     }
 };
 

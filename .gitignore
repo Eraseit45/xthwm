@@ -1,4 +1,5 @@
 notes.md
+AGENTS.md
 zig-out/
-zig-cache/
+.zig-cache/
 
