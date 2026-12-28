@@ -32,6 +32,10 @@ const Output = struct {
 
     fn maybeDestroy(output: *Output) void {
         if (!output.removed) return;
+
+        if (wm.selected_output == output) {
+            wm.selected_output = null;
+        }
         output.obj.destroy();
         output.link.remove();
         wm.gpa.destroy(output);
